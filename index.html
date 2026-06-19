@@ -1,0 +1,816 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Distributed KV Store Simulator</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#0a0e17;--panel:#111827;--border:#1e293b;--accent:#3b82f6;
+  --accent2:#8b5cf6;--green:#22c55e;--red:#ef4444;--yellow:#eab308;
+  --cyan:#06b6d4;--text:#e2e8f0;--muted:#64748b;--surface:#1e293b;
+}
+body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);height:100vh;overflow:hidden;display:flex;flex-direction:column}
+.topbar{display:flex;align-items:center;justify-content:space-between;padding:8px 20px;background:var(--panel);border-bottom:1px solid var(--border);min-height:48px}
+.topbar h1{font-size:16px;font-weight:600;background:linear-gradient(135deg,var(--accent),var(--accent2));-webkit-background-clip:text;-webkit-text-fill-color:transparent}
+.topbar .stats{display:flex;gap:20px;font-size:12px;color:var(--muted)}
+.topbar .stats span{display:flex;align-items:center;gap:4px}
+.topbar .stats .dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.topbar .stats .dot.on{background:var(--green)}.topbar .stats .dot.off{background:var(--red)}
+.dashboard{flex:1;display:grid;grid-template-columns:1fr 1fr 1fr 1fr;grid-template-rows:auto auto 1fr;gap:8px;padding:8px;overflow:hidden}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;overflow:hidden}
+.panel-header{display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border);font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--muted)}
+.panel-body{flex:1;overflow:auto;padding:8px 12px}
+.panel-body::-webkit-scrollbar{width:4px}.panel-body::-webkit-scrollbar-track{background:transparent}.panel-body::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
+
+/* Ring */
+.ring-panel{grid-column:1/3;grid-row:1/3}
+#ringCanvas{width:100%;height:100%;display:block}
+
+/* KV Panel */
+.kv-panel{grid-column:3/5}
+.kv-ops{display:flex;gap:4px;padding:8px 12px;border-bottom:1px solid var(--border);flex-wrap:wrap}
+.kv-ops button,.kv-ops input{font-size:11px;padding:4px 10px;border-radius:4px;border:1px solid var(--border);background:var(--surface);color:var(--text);outline:none}
+.kv-ops input{flex:1;min-width:60px}
+.kv-ops button{cursor:pointer;transition:.15s}
+.kv-ops button:hover{border-color:var(--accent);color:var(--accent)}
+.kv-ops button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.kv-result{font-family:'Cascadia Code','Fira Code',monospace;font-size:11px;padding:8px 12px;max-height:160px;overflow-y:auto;line-height:1.6}
+
+/* Nodes panel */
+.nodes-panel{grid-column:3/4;grid-row:2/3}
+.node-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:4px;margin-bottom:4px;font-size:11px;background:var(--surface);cursor:pointer;transition:.15s}
+.node-item:hover{background:#263148}
+.node-item .n-dot{width:8px;height:8px;border-radius:50%;flex-shrink:0}
+.node-item.alive .n-dot{background:var(--green);box-shadow:0 0 6px var(--green)}
+.node-item.dead .n-dot{background:var(--red)}
+.node-item .n-name{flex:1;font-weight:600;font-family:monospace}
+.node-item .n-info{color:var(--muted);font-size:10px}
+.node-item .n-btn{font-size:9px;padding:2px 6px;border-radius:3px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer}
+.node-item .n-btn:hover{color:var(--red);border-color:var(--red)}
+
+/* Perf */
+.perf-panel{grid-column:4/5;grid-row:2/3}
+.perf-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.perf-card{background:var(--surface);border-radius:4px;padding:8px;text-align:center}
+.perf-card .label{font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
+.perf-card .value{font-size:20px;font-weight:700;margin-top:2px;font-family:monospace}
+.perf-card .value.blue{color:var(--accent)}.perf-card .value.green{color:var(--green)}.perf-card .value.yellow{color:var(--yellow)}.perf-card .value.red{color:var(--red)}
+.perf-card canvas{width:100%;height:40px;margin-top:4px}
+
+/* Partitions */
+.part-panel{grid-column:1/3}
+.partition-grid{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;padding:4px}
+.partition-cell{aspect-ratio:1;border-radius:2px;position:relative;cursor:pointer;transition:.15s}
+.partition-cell:hover{transform:scale(1.3);z-index:1}
+.partition-cell .tip{display:none;position:absolute;bottom:110%;left:50%;transform:translateX(-50%);background:#000;padding:2px 6px;border-radius:3px;font-size:9px;white-space:nowrap;z-index:10}
+.partition-cell:hover .tip{display:block}
+.balance-bar{margin:8px 0;height:6px;background:var(--surface);border-radius:3px;overflow:hidden}
+.balance-bar .fill{height:100%;border-radius:3px;transition:.3s}
+.balance-label{font-size:10px;color:var(--muted);text-align:center;margin-top:2px}
+
+/* Gossip */
+.gossip-panel{grid-column:3/5}
+.gossip-log{font-family:monospace;font-size:10px;line-height:1.7;max-height:180px;overflow-y:auto}
+.gossip-msg{padding:1px 0;border-bottom:1px solid rgba(255,255,255,.03);animation:fadeIn .2s}
+.gossip-msg .gm-time{color:var(--muted)}
+.gossip-msg .gm-from{color:var(--cyan)}
+.gossip-msg .gm-verb{color:var(--accent2)}
+.gossip-msg .gm-about{color:var(--yellow)}
+
+/* Terminal */
+.term-panel{grid-column:1/5;max-height:180px}
+.term-output{font-family:'Cascadia Code','Fira Code',monospace;font-size:11px;line-height:1.6;max-height:120px;overflow-y:auto;white-space:pre-wrap;padding:4px 12px}
+.term-input-row{display:flex;border-top:1px solid var(--border);padding:4px 12px;align-items:center}
+.term-prompt{color:var(--green);font-family:monospace;font-size:11px;margin-right:6px;flex-shrink:0}
+.term-input{flex:1;background:transparent;border:none;color:var(--text);font-family:monospace;font-size:11px;outline:none}
+
+/* Replication */
+.repl-status{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:8px}
+.repl-card{background:var(--surface);padding:6px 8px;border-radius:4px;font-size:10px}
+.repl-card .rl{color:var(--muted);text-transform:uppercase;font-size:8px;letter-spacing:.5px}
+.repl-card .rv{font-size:16px;font-weight:700;font-family:monospace;margin-top:2px}
+
+@keyframes fadeIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+.btn-add{padding:4px 10px;border-radius:4px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:11px;cursor:pointer;transition:.15s}
+.btn-add:hover{background:var(--accent);color:#fff}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <h1>&#9881; Distributed KV Store Simulator</h1>
+  <div class="stats">
+    <span><span class="dot on" id="clusterDot"></span> Cluster</span>
+    <span>Nodes: <b id="statNodes">0</b></span>
+    <span>Keys: <b id="statKeys">0</b></span>
+    <span>Ops/s: <b id="statOps">0</b></span>
+    <span id="statTime" style="color:var(--accent)"></span>
+  </div>
+</div>
+
+<div class="dashboard">
+  <!-- Ring -->
+  <div class="panel ring-panel">
+    <div class="panel-header"><span>Consistent Hashing Ring</span>
+      <div style="display:flex;gap:4px">
+        <button class="btn-add" onclick="addNodePrompt()">+ Node</button>
+        <button class="btn-add" style="border-color:var(--yellow);color:var(--yellow)" onclick="addVnodes()">+ VNodes</button>
+      </div>
+    </div>
+    <div class="panel-body" style="padding:0;position:relative"><canvas id="ringCanvas"></canvas></div>
+  </div>
+
+  <!-- KV Operations -->
+  <div class="panel kv-panel">
+    <div class="panel-header"><span>Key-Value Operations</span>
+      <span style="font-size:10px;color:var(--muted)">Replication Factor: <span id="replFactorDisplay">2</span></span>
+    </div>
+    <div class="kv-ops">
+      <button id="opPut" class="active" onclick="setOp('put')">PUT</button>
+      <button id="opGet" onclick="setOp('get')">GET</button>
+      <button id="opDel" onclick="setOp('del')">DEL</button>
+      <button id="opScan" onclick="setOp('scan')">SCAN</button>
+      <input id="kvKey" placeholder="key" />
+      <input id="kvVal" placeholder="value" />
+      <input id="kvTTL" placeholder="TTL(s)" style="width:50px;flex:none" />
+      <button onclick="execOp()" style="background:var(--accent);color:#fff;border-color:var(--accent)">Run</button>
+    </div>
+    <div class="kv-result" id="kvResult"></div>
+    <div class="panel-header" style="margin-top:4px"><span>Replication Status</span></div>
+    <div style="padding:8px 12px">
+      <div class="repl-status" id="replStatus"></div>
+    </div>
+  </div>
+
+  <!-- Nodes -->
+  <div class="panel nodes-panel">
+    <div class="panel-header"><span>Cluster Nodes</span></div>
+    <div class="panel-body" id="nodeList"></div>
+  </div>
+
+  <!-- Performance -->
+  <div class="panel perf-panel">
+    <div class="panel-header"><span>Performance</span></div>
+    <div class="panel-body">
+      <div class="perf-grid">
+        <div class="perf-card"><div class="label">Ops/sec</div><div class="value blue" id="perfOps">0</div><canvas id="chartOps"></canvas></div>
+        <div class="perf-card"><div class="label">Latency avg</div><div class="value green" id="perfLat">0ms</div><canvas id="chartLat"></canvas></div>
+        <div class="perf-card"><div class="label">Read / Write</div><div class="value yellow" id="perfRW">0:0</div><canvas id="chartRW"></canvas></div>
+        <div class="perf-card"><div class="label">Memory</div><div class="value red" id="perfMem">0KB</div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Partitions -->
+  <div class="panel part-panel">
+    <div class="panel-header"><span>Partition Map &amp; Key Distribution</span></div>
+    <div class="panel-body">
+      <div class="partition-grid" id="partGrid"></div>
+      <div class="balance-bar"><div class="fill" id="balFill" style="width:50%;background:var(--accent)"></div></div>
+      <div class="balance-label" id="balLabel">Balance: --</div>
+    </div>
+  </div>
+
+  <!-- Gossip -->
+  <div class="panel gossip-panel">
+    <div class="panel-header"><span>Gossip Protocol &amp; Event Log</span></div>
+    <div class="panel-body gossip-log" id="gossipLog"></div>
+  </div>
+
+  <!-- Terminal -->
+  <div class="panel term-panel">
+    <div class="panel-header"><span>Terminal</span><span style="font-size:10px;color:var(--muted)">Type 'help' for commands</span></div>
+    <div class="term-output" id="termOutput"></div>
+    <div class="term-input-row">
+      <span class="term-prompt">kv&gt;</span>
+      <input class="term-input" id="termInput" autofocus spellcheck="false" />
+    </div>
+  </div>
+</div>
+
+<script>
+// ===================== CORE ENGINE =====================
+const RING_SIZE = 65536;
+let replicationFactor = 2;
+let nodes = [];
+let dataStore = {};
+let replicas = {};
+let eventLog = [];
+let opsCount = 0, readsDone = 0, writesDone = 0;
+let opHistory = [], latHistory = [], rwHistory = [];
+let currentOp = 'put';
+let cmdHistory = [], cmdIdx = -1;
+
+function hashKey(key) {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) {
+    h = ((h << 5) - h + key.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h) % RING_SIZE;
+}
+
+function hashName(name) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < name.length; i++) {
+    h ^= name.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return Math.abs(h) % RING_SIZE;
+}
+
+class Node {
+  constructor(name, isVnode = false) {
+    this.name = name;
+    this.isVnode = isVnode;
+    this.alive = true;
+    this.position = hashName(name);
+    this.data = {};
+    this.memory = 0;
+  }
+}
+
+function addNode(name, vnodes = 3) {
+  if (nodes.find(n => n.name === name)) return;
+  const n = new Node(name);
+  nodes.push(n);
+  for (let i = 1; i < vnodes; i++) {
+    nodes.push(new Node(name + '#' + i, true));
+  }
+  nodes.sort((a, b) => a.position - b.position);
+  redistribute();
+  gossip(name, 'JOIN', name);
+  addEvent('Node added: ' + name);
+}
+
+function removeNode(name) {
+  const idx = nodes.findIndex(n => n.name === name && !n.isVnode);
+  if (idx < 0) return;
+  nodes.splice(idx, 1);
+  nodes = nodes.filter(n => !n.name.startsWith(name + '#'));
+  redistribute();
+  gossip(name, 'LEAVE', name);
+  addEvent('Node removed: ' + name);
+}
+
+function getNodeForKey(key) {
+  if (nodes.length === 0) return null;
+  const h = hashKey(key);
+  const alive = nodes.filter(n => n.alive);
+  if (alive.length === 0) return null;
+  for (const n of alive) {
+    if (n.position >= h) return n;
+  }
+  return alive[0];
+}
+
+function getReplicasFor(key) {
+  const primary = getNodeForKey(key);
+  if (!primary) return [];
+  const alive = nodes.filter(n => n.alive && n.position !== primary.position);
+  const result = [primary];
+  let lastPos = primary.position;
+  for (let i = 0; i < replicationFactor - 1 && i < alive.length; i++) {
+    let best = null;
+    for (const n of alive) {
+      if (!result.includes(n)) {
+        if (!best || n.position < lastPos) best = n;
+      }
+    }
+    if (best) { result.push(best); lastPos = best.position; }
+  }
+  return result;
+}
+
+function redistribute() {
+  const allKeys = new Set();
+  Object.values(dataStore).forEach(k => allKeys.add(k));
+  for (const key of allKeys) {
+    const reps = getReplicasFor(key);
+    replicas[key] = reps.map(n => n.name);
+  }
+}
+
+function put(key, value, ttl = null) {
+  const node = getNodeForKey(key);
+  if (!node) return { ok: false, error: 'No alive nodes' };
+  dataStore[key] = value;
+  const entry = { value, ts: Date.now(), ttl: ttl ? ttl * 1000 : null };
+  node.data[key] = entry;
+  node.memory += JSON.stringify(entry).length;
+  const reps = getReplicasFor(key);
+  replicas[key] = reps.map(n => n.name);
+  for (const r of reps) {
+    if (r !== node) { r.data[key] = entry; r.memory += JSON.stringify(entry).length; }
+  }
+  opsCount++; writesDone++;
+  addEvent('PUT ' + key + ' -> ' + value + ' on ' + node.name);
+  return { ok: true, node: node.name, replicas: replicas[key] };
+}
+
+function get(key) {
+  const node = getNodeForKey(key);
+  if (!node) return { ok: false, error: 'No alive nodes' };
+  const entry = node.data[key];
+  if (!entry) return { ok: false, error: 'Key not found' };
+  if (entry.ttl && Date.now() - entry.ts > entry.ttl) {
+    delete node.data[key]; delete dataStore[key];
+    return { ok: false, error: 'Key expired' };
+  }
+  opsCount++; readsDone++;
+  addEvent('GET ' + key + ' from ' + node.name);
+  return { ok: true, value: entry.value, node: node.name, replicas: replicas[key] };
+}
+
+function del(key) {
+  const node = getNodeForKey(key);
+  if (!node) return { ok: false, error: 'No alive nodes' };
+  const reps = getReplicasFor(key);
+  for (const r of reps) { delete r.data[key]; r.memory -= (r.data[key]?.length || 100); }
+  delete dataStore[key]; delete replicas[key];
+  opsCount++; writesDone++;
+  addEvent('DELETE ' + key + ' from ' + node.name);
+  return { ok: true, node: node.name };
+}
+
+function scan(startKey, endKey) {
+  const keys = Object.keys(dataStore).sort();
+  const filtered = keys.filter(k => {
+    if (startKey && k < startKey) return false;
+    if (endKey && k > endKey) return false;
+    return true;
+  }).slice(0, 50);
+  opsCount++;
+  return { ok: true, keys: filtered };
+}
+
+// ===================== GOSSIP & EVENTS =====================
+function gossip(from, verb, about) {
+  const el = document.getElementById('gossipLog');
+  const t = new Date().toLocaleTimeString();
+  const msg = document.createElement('div');
+  msg.className = 'gossip-msg';
+  msg.innerHTML = `<span class="gm-time">${t}</span> <span class="gm-from">${from}</span> <span class="gm-verb">${verb}</span> <span class="gm-about">${about}</span>`;
+  el.prepend(msg);
+  if (el.children.length > 100) el.removeChild(el.lastChild);
+}
+
+function addEvent(evt) {
+  eventLog.push({ time: Date.now(), msg: evt });
+}
+
+// ===================== UI OPERATIONS =====================
+function setOp(op) {
+  currentOp = op;
+  document.querySelectorAll('.kv-ops button[id]').forEach(b => b.classList.remove('active'));
+  document.getElementById('op' + op.charAt(0).toUpperCase() + op.slice(1)).classList.add('active');
+}
+
+function execOp() {
+  const key = document.getElementById('kvKey').value.trim();
+  const val = document.getElementById('kvVal').value.trim();
+  const ttl = document.getElementById('kvTTL').value.trim();
+  const res = document.getElementById('kvResult');
+  const t0 = performance.now();
+  let out = '';
+  if (currentOp === 'put') {
+    if (!key || !val) { res.innerHTML = '<span style="color:var(--red)">Usage: PUT key value</span>'; return; }
+    const r = put(key, val, ttl ? parseInt(ttl) : null);
+    out = r.ok ? `<span style="color:var(--green)">OK</span> stored on <b>${r.node}</b>\n  Replicas: [${r.replicas.join(', ')}]` : `<span style="color:var(--red)">${r.error}</span>`;
+  } else if (currentOp === 'get') {
+    if (!key) { res.innerHTML = '<span style="color:var(--red)">Usage: GET key</span>'; return; }
+    const r = get(key);
+    out = r.ok ? `<span style="color:var(--green)">${r.value}</span> from ${r.node}` : `<span style="color:var(--red)">${r.error}</span>`;
+  } else if (currentOp === 'del') {
+    if (!key) { res.innerHTML = '<span style="color:var(--red)">Usage: DEL key</span>'; return; }
+    const r = del(key);
+    out = r.ok ? `<span style="color:var(--green)">Deleted</span> from ${r.node}` : `<span style="color:var(--red)">${r.error}</span>`;
+  } else if (currentOp === 'scan') {
+    const r = scan(key, val);
+    out = `<span style="color:var(--cyan)">Found ${r.keys.length} keys:</span>\n${r.keys.join('\n')}`;
+  }
+  const lat = (performance.now() - t0).toFixed(1);
+  latHistory.push(parseFloat(lat)); if (latHistory.length > 40) latHistory.shift();
+  out += `\n<span style="color:var(--muted)">latency: ${lat}ms</span>`;
+  res.innerHTML = out;
+  res.scrollTop = res.scrollHeight;
+  refreshAll();
+}
+
+function renderNodes() {
+  const el = document.getElementById('nodeList');
+  const real = nodes.filter(n => !n.isVnode);
+  el.innerHTML = real.map(n => `
+    <div class="node-item ${n.alive ? 'alive' : 'dead'}" onclick="toggleNode('${n.name}')">
+      <span class="n-dot"></span>
+      <span class="n-name">${n.name}</span>
+      <span class="n-info">${Object.keys(n.data).length} keys</span>
+      <button class="n-btn" onclick="event.stopPropagation();killNode('${n.name}')">${n.alive ? 'Kill' : 'Revive'}</button>
+      <button class="n-btn" onclick="event.stopPropagation();removeNodeUI('${n.name}')">X</button>
+    </div>
+  `).join('');
+  document.getElementById('statNodes').textContent = real.filter(n => n.alive).length;
+}
+
+function toggleNode(name) {
+  const n = nodes.find(n => n.name === name && !n.isVnode);
+  if (!n) return;
+  n.alive = !n.alive;
+  if (!n.alive) gossip(name, 'FAIL', name);
+  else gossip(name, 'RECOVER', name);
+  addEvent(name + (n.alive ? ' recovered' : ' failed'));
+  redistribute();
+  refreshAll();
+}
+
+function killNode(name) { toggleNode(name); }
+
+function removeNodeUI(name) {
+  removeNode(name);
+  refreshAll();
+}
+
+function addNodePrompt() {
+  const name = 'node-' + (nodes.filter(n => !n.isVnode).length + 1);
+  addNode(name, replicationFactor + 1);
+  refreshAll();
+}
+
+function addVnodes() {
+  const real = nodes.filter(n => !n.isVnode);
+  if (real.length === 0) return;
+  const last = real[real.length - 1];
+  const vcount = nodes.filter(n => n.isVnode && n.name.startsWith(last.name + '#')).length + 1;
+  const vn = new Node(last.name + '#' + vcount, true);
+  nodes.push(vn);
+  nodes.sort((a, b) => a.position - b.position);
+  gossip(last.name, 'VNODE_ADD', vn.name);
+  addEvent('VNode added: ' + vn.name);
+  refreshAll();
+}
+
+function renderReplStatus() {
+  const el = document.getElementById('replStatus');
+  const allKeys = Object.keys(dataStore);
+  const healthy = allKeys.filter(k => replicas[k] && replicas[k].length >= replicationFactor).length;
+  const degraded = allKeys.length - healthy;
+  const aliveNodes = nodes.filter(n => n.alive && !n.isVnode).length;
+  el.innerHTML = `
+    <div class="repl-card"><div class="rl">Total Keys</div><div class="rv" style="color:var(--accent)">${allKeys.length}</div></div>
+    <div class="repl-card"><div class="rl">Alive Nodes</div><div class="rv" style="color:var(--green)">${aliveNodes}</div></div>
+    <div class="repl-card"><div class="rl">Fully Replicated</div><div class="rv" style="color:var(--green)">${healthy}</div></div>
+    <div class="repl-card"><div class="rl">Degraded</div><div class="rv" style="color:${degraded > 0 ? 'var(--red)' : 'var(--green)'}">${degraded}</div></div>
+  `;
+  document.getElementById('replFactorDisplay').textContent = replicationFactor;
+}
+
+function renderPartitions() {
+  const grid = document.getElementById('partGrid');
+  const pSize = RING_SIZE / 256;
+  const counts = new Array(256).fill(0);
+  for (const key of Object.keys(dataStore)) {
+    const h = hashKey(key);
+    counts[Math.floor(h / pSize)]++;
+  }
+  const maxC = Math.max(...counts, 1);
+  grid.innerHTML = counts.map((c, i) => {
+    const ratio = c / maxC;
+    const r = Math.round(30 + ratio * 0);
+    const g = Math.round(30 + ratio * 150);
+    const b = Math.round(80 + ratio * 175);
+    return `<div class="partition-cell" style="background:rgb(${r},${g},${b})"><div class="tip">P${i}: ${c} keys</div></div>`;
+  }).join('');
+
+  const total = counts.reduce((a, b) => a + b, 0) || 1;
+  const ideal = total / 256;
+  const variance = counts.reduce((a, c) => a + Math.pow(c - ideal, 2), 0) / 256;
+  const stddev = Math.sqrt(variance);
+  const balance = Math.max(0, 100 - stddev / Math.max(ideal, 1) * 50);
+  const fill = document.getElementById('balFill');
+  fill.style.width = balance + '%';
+  fill.style.background = balance > 80 ? 'var(--green)' : balance > 50 ? 'var(--yellow)' : 'var(--red)';
+  document.getElementById('balLabel').textContent = `Balance: ${balance.toFixed(1)}% (ideal = 100%)`;
+  document.getElementById('statKeys').textContent = Object.keys(dataStore).length;
+}
+
+function renderRing() {
+  const canvas = document.getElementById('ringCanvas');
+  const container = canvas.parentElement;
+  const W = container.clientWidth;
+  const H = container.clientHeight;
+  canvas.width = W * devicePixelRatio;
+  canvas.height = H * devicePixelRatio;
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  const ctx = canvas.getContext('2d');
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  ctx.clearRect(0, 0, W, H);
+
+  const cx = W / 2, cy = H / 2;
+  const R = Math.min(W, H) / 2 - 30;
+
+  // Ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  // Segment colors for alive real nodes
+  const aliveReal = nodes.filter(n => !n.isVnode && n.alive);
+  const colors = ['#3b82f6', '#8b5cf6', '#22c55e', '#eab308', '#ef4444', '#06b6d4', '#ec4899', '#f97316'];
+  aliveReal.forEach((n, i) => {
+    n._color = colors[i % colors.length];
+  });
+
+  // Draw partition segments
+  if (aliveReal.length > 0) {
+    const aliveNodes = nodes.filter(n => n.alive);
+    for (let i = 0; i < aliveNodes.length; i++) {
+      const n = aliveNodes[i];
+      const next = aliveNodes[(i + 1) % aliveNodes.length];
+      const startAngle = (n.position / RING_SIZE) * Math.PI * 2 - Math.PI / 2;
+      const endAngle = (next.position / RING_SIZE) * Math.PI * 2 - Math.PI / 2;
+      const realParent = nodes.find(r => !r.isVnode && r.alive && (n.name === r.name || n.name.startsWith(r.name + '#')));
+      const color = realParent ? realParent._color : colors[0];
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, R - 2, startAngle, endAngle);
+      ctx.closePath();
+      ctx.fillStyle = color + '15';
+      ctx.fill();
+      ctx.strokeStyle = color + '40';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  // Node markers
+  const alive = nodes.filter(n => n.alive);
+  alive.forEach(n => {
+    const angle = (n.position / RING_SIZE) * Math.PI * 2 - Math.PI / 2;
+    const x = cx + Math.cos(angle) * R;
+    const y = cy + Math.sin(angle) * R;
+    const r = n.isVnode ? 4 : 7;
+    const realParent = nodes.find(r => !r.isVnode && r.alive && (n.name === r.name || n.name.startsWith(r.name + '#')));
+    const color = realParent ? realParent._color : '#3b82f6';
+
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    if (!n.isVnode) {
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    if (!n.isVnode) {
+      ctx.fillStyle = '#e2e8f0';
+      ctx.font = '10px Segoe UI, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(n.name, x, y - r - 6);
+    }
+  });
+
+  // Dead nodes
+  nodes.filter(n => !n.alive && !n.isVnode).forEach(n => {
+    const angle = (n.position / RING_SIZE) * Math.PI * 2 - Math.PI / 2;
+    const x = cx + Math.cos(angle) * R;
+    const y = cy + Math.sin(angle) * R;
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fillStyle = '#333';
+    ctx.fill();
+    ctx.strokeStyle = 'var(--red)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#ef4444';
+    ctx.font = '10px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(n.name + ' (dead)', x, y - 12);
+  });
+
+  // Key dots
+  Object.keys(dataStore).forEach(key => {
+    const h = hashKey(key);
+    const angle = (h / RING_SIZE) * Math.PI * 2 - Math.PI / 2;
+    const r2 = R * 0.55;
+    const x = cx + Math.cos(angle) * r2;
+    const y = cy + Math.sin(angle) * r2;
+    const node = getNodeForKey(key);
+    const realParent = node ? nodes.find(r => !r.isVnode && (node.name === r.name || node.name.startsWith(r.name + '#'))) : null;
+    const color = realParent ? (realParent._color || '#3b82f6') : '#3b82f6';
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  });
+}
+
+function renderPerf() {
+  document.getElementById('perfOps').textContent = opsCount;
+  const avgLat = latHistory.length ? (latHistory.reduce((a, b) => a + b, 0) / latHistory.length).toFixed(1) : 0;
+  document.getElementById('perfLat').textContent = avgLat + 'ms';
+  document.getElementById('perfRW').textContent = readsDone + ':' + writesDone;
+  const totalMem = nodes.reduce((a, n) => a + n.memory, 0);
+  document.getElementById('perfMem').textContent = (totalMem / 1024).toFixed(1) + 'KB';
+
+  opHistory.push(opsCount); if (opHistory.length > 40) opHistory.shift();
+  rwHistory.push([readsDone, writesDone]); if (rwHistory.length > 40) rwHistory.shift();
+
+  drawMiniChart('chartOps', opHistory, '#3b82f6');
+  drawMiniChart('chartLat', latHistory, '#22c55e');
+}
+
+function drawMiniChart(canvasId, data, color) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const w = canvas.clientWidth * devicePixelRatio;
+  const h = canvas.clientHeight * devicePixelRatio;
+  canvas.width = w; canvas.height = h;
+  ctx.scale(devicePixelRatio, devicePixelRatio);
+  const cw = canvas.clientWidth, ch = canvas.clientHeight;
+  ctx.clearRect(0, 0, cw, ch);
+  if (data.length < 2) return;
+  const max = Math.max(...data, 1);
+  ctx.beginPath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  data.forEach((v, i) => {
+    const x = (i / (data.length - 1)) * cw;
+    const y = ch - (v / max) * (ch - 4) - 2;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.lineTo(cw, ch); ctx.lineTo(0, ch); ctx.closePath();
+  ctx.fillStyle = color + '20';
+  ctx.fill();
+}
+
+function refreshAll() {
+  renderNodes();
+  renderRing();
+  renderPartitions();
+  renderReplStatus();
+  renderPerf();
+}
+
+// ===================== TERMINAL =====================
+const termOut = document.getElementById('termOutput');
+function termPrint(text, color) {
+  const s = document.createElement('span');
+  if (color) s.style.color = color;
+  s.textContent = text + '\n';
+  termOut.appendChild(s);
+  termOut.scrollTop = termOut.scrollHeight;
+}
+
+document.getElementById('termInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    const cmd = e.target.value.trim();
+    if (!cmd) return;
+    cmdHistory.push(cmd); cmdIdx = cmdHistory.length;
+    termPrint('kv> ' + cmd, '#64748b');
+    processCommand(cmd);
+    e.target.value = '';
+  } else if (e.key === 'ArrowUp') {
+    if (cmdIdx > 0) { cmdIdx--; e.target.value = cmdHistory[cmdIdx]; }
+    e.preventDefault();
+  } else if (e.key === 'ArrowDown') {
+    if (cmdIdx < cmdHistory.length - 1) { cmdIdx++; e.target.value = cmdHistory[cmdIdx]; } else { cmdIdx = cmdHistory.length; e.target.value = ''; }
+    e.preventDefault();
+  }
+});
+
+function processCommand(raw) {
+  const parts = raw.split(/\s+/);
+  const cmd = parts[0].toLowerCase();
+  const t0 = performance.now();
+
+  if (cmd === 'help') {
+    termPrint('Commands:', '#06b6d4');
+    termPrint('  put <key> <value> [ttl]  - Store a key-value pair');
+    termPrint('  get <key>                - Retrieve value by key');
+    termPrint('  del <key>                - Delete a key');
+    termPrint('  scan [start] [end]       - Range scan keys');
+    termPrint('  nodes                    - List all nodes');
+    termPrint('  status                   - Cluster status');
+    termPrint('  consistency              - Check consistency');
+    termPrint('  addnode <name>           - Add a new node');
+    termPrint('  rmnode <name>            - Remove a node');
+    termPrint('  kill <name>              - Simulate node failure');
+    termPrint('  revive <name>            - Revive a failed node');
+    termPrint('  replfactor <n>           - Set replication factor');
+    termPrint('  clear                    - Clear terminal');
+  } else if (cmd === 'put') {
+    if (parts.length < 3) { termPrint('Usage: put <key> <value> [ttl]', '#ef4444'); return; }
+    const ttl = parts[3] ? parseInt(parts[3]) : null;
+    const r = put(parts[1], parts.slice(2, parts[3] ? -1 : undefined).join(' '), ttl);
+    termPrint(r.ok ? `OK -> ${r.node} replicas=[${r.replicas.join(',')}]` : `ERR: ${r.error}`, r.ok ? '#22c55e' : '#ef4444');
+  } else if (cmd === 'get') {
+    if (parts.length < 2) { termPrint('Usage: get <key>', '#ef4444'); return; }
+    const r = get(parts[1]);
+    termPrint(r.ok ? `${r.value} (from ${r.node})` : `ERR: ${r.error}`, r.ok ? '#22c55e' : '#ef4444');
+  } else if (cmd === 'del') {
+    if (parts.length < 2) { termPrint('Usage: del <key>', '#ef4444'); return; }
+    const r = del(parts[1]);
+    termPrint(r.ok ? `Deleted from ${r.node}` : `ERR: ${r.error}`, r.ok ? '#22c55e' : '#ef4444');
+  } else if (cmd === 'scan') {
+    const r = scan(parts[1] || '', parts[2] || '');
+    termPrint(`Found ${r.keys.length} keys:`, '#06b6d4');
+    r.keys.forEach(k => termPrint(`  ${k} = ${dataStore[k]}`, '#e2e8f0'));
+  } else if (cmd === 'nodes') {
+    nodes.filter(n => !n.isVnode).forEach(n => {
+      const k = Object.keys(n.data).length;
+      termPrint(`  ${n.name} [${n.alive ? 'ALIVE' : 'DEAD'}] ${k} keys pos=${n.position}`, n.alive ? '#22c55e' : '#ef4444');
+    });
+  } else if (cmd === 'status') {
+    const alive = nodes.filter(n => !n.isVnode && n.alive);
+    const dead = nodes.filter(n => !n.isVnode && !n.alive);
+    const keys = Object.keys(dataStore).length;
+    termPrint(`Cluster: ${alive.length} alive, ${dead.length} dead`, '#06b6d4');
+    termPrint(`Keys: ${keys} | Replication: ${replicationFactor}`, '#06b6d4');
+    termPrint(`Ops: ${opsCount} (R:${readsDone} W:${writesDone})`, '#06b6d4');
+    const allReps = Object.values(replicas).every(r => r.length >= replicationFactor);
+    termPrint(`Consistency: ${allReps ? 'HEALTHY' : 'DEGRADED'}`, allReps ? '#22c55e' : '#ef4444');
+  } else if (cmd === 'consistency') {
+    const keys = Object.keys(dataStore);
+    let healthy = 0, degraded = 0;
+    keys.forEach(k => {
+      const r = replicas[k] || [];
+      const alive = r.filter(name => { const n = nodes.find(nn => nn.name === name); return n && n.alive; });
+      if (alive.length >= replicationFactor) healthy++; else degraded++;
+    });
+    termPrint(`Consistency check: ${healthy} consistent, ${degraded} degraded`, degraded ? '#ef4444' : '#22c55e');
+    keys.forEach(k => {
+      const r = replicas[k] || [];
+      const alive = r.filter(name => { const n = nodes.find(nn => nn.name === name); return n && n.alive; });
+      const ok = alive.length >= replicationFactor;
+      termPrint(`  ${k}: replicas=[${r.join(',')}] alive=[${alive.join(',')}] ${ok ? 'OK' : 'DEGRADED'}`, ok ? '#22c55e' : '#ef4444');
+    });
+  } else if (cmd === 'addnode') {
+    if (parts.length < 2) { termPrint('Usage: addnode <name>', '#ef4444'); return; }
+    addNode(parts[1], replicationFactor + 1);
+    termPrint(`Node ${parts[1]} added`, '#22c55e');
+  } else if (cmd === 'rmnode') {
+    if (parts.length < 2) { termPrint('Usage: rmnode <name>', '#ef4444'); return; }
+    removeNode(parts[1]);
+    termPrint(`Node ${parts[1]} removed`, '#22c55e');
+  } else if (cmd === 'kill') {
+    if (parts.length < 2) { termPrint('Usage: kill <name>', '#ef4444'); return; }
+    const n = nodes.find(n => n.name === parts[1] && !n.isVnode);
+    if (n) { n.alive = false; gossip(parts[1], 'FAIL', parts[1]); redistribute(); termPrint(`${parts[1]} killed`, '#ef4444'); }
+  } else if (cmd === 'revive') {
+    if (parts.length < 2) { termPrint('Usage: revive <name>', '#ef4444'); return; }
+    const n = nodes.find(n => n.name === parts[1] && !n.isVnode);
+    if (n) { n.alive = true; gossip(parts[1], 'RECOVER', parts[1]); redistribute(); termPrint(`${parts[1]} revived`, '#22c55e'); }
+  } else if (cmd === 'replfactor') {
+    if (parts.length < 2) { termPrint('Usage: replfactor <n>', '#ef4444'); return; }
+    replicationFactor = Math.max(1, Math.min(5, parseInt(parts[1]) || 2));
+    redistribute();
+    termPrint(`Replication factor set to ${replicationFactor}`, '#06b6d4');
+  } else if (cmd === 'clear') {
+    termOut.innerHTML = '';
+    return;
+  } else {
+    termPrint(`Unknown command: ${cmd}. Type 'help' for commands.`, '#ef4444');
+  }
+
+  const lat = (performance.now() - t0).toFixed(1);
+  latHistory.push(parseFloat(lat)); if (latHistory.length > 40) latHistory.shift();
+  refreshAll();
+}
+
+// ===================== INIT =====================
+function init() {
+  addNode('alpha', 3);
+  addNode('beta', 3);
+  addNode('gamma', 3);
+
+  // Seed some demo data
+  const demoKeys = ['user:1', 'user:2', 'user:3', 'session:abc', 'session:def', 'config:db_host', 'config:db_port', 'cache:home', 'cache:profile', 'rate:api', 'rate:web'];
+  demoKeys.forEach((k, i) => put(k, 'val-' + i));
+
+  termPrint('Distributed KV Store Simulator', '#3b82f6');
+  termPrint('3-node cluster initialized: alpha, beta, gamma', '#22c55e');
+  termPrint('Type "help" for available commands\n', '#64748b');
+
+  refreshAll();
+  window.addEventListener('resize', refreshAll);
+
+  // Auto-refresh perf
+  setInterval(() => {
+    opsCount = writesDone + readsDone;
+    renderPerf();
+    document.getElementById('statOps').textContent = opsCount;
+    document.getElementById('statTime').textContent = new Date().toLocaleTimeString();
+  }, 1000);
+}
+
+init();
+</script>
+</body>
+</html>
